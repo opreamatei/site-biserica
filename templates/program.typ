@@ -79,7 +79,7 @@
   background: {
     // Textura aurie pe toată pagina.
     place(top + left, image(
-      "fundal.png",
+      "fundal.jpg",
       width: 100%,
       height: 100%,
       fit: "cover",

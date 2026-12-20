@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +18,30 @@ const typstBin = process.env.TYPST_BIN ?? "typst";
 export const programPdfDir =
   process.env.PROGRAM_PDF_DIR ?? path.join(process.cwd(), ".cache", "program");
 export const programPdfPath = path.join(programPdfDir, "program-liturgic.pdf");
+const programHashPath = path.join(programPdfDir, "program-liturgic.sha256");
+
+// Fingerprint of everything that determines the PDF: the schedule (in a fixed
+// field order, so key ordering can't cause false differences) and the template.
+async function fingerprint(program: ProgramPdfPayload): Promise<string> {
+  const canonical = Object.entries(program).map(([key, day]) => [
+    key,
+    day.data,
+    day.activitati.map((act) => [act.ora, act.nume]),
+  ]);
+  const template = await fs.readFile(path.join(templatesDir, "program.typ"));
+  return createHash("sha256")
+    .update(JSON.stringify(canonical))
+    .update(template)
+    .digest("hex");
+}
+
+async function cachedFingerprint(): Promise<string | null> {
+  try {
+    return (await fs.readFile(programHashPath, "utf8")).trim();
+  } catch {
+    return null;
+  }
+}
 
 function compileTypst(cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -39,6 +64,10 @@ function compileTypst(cwd: string): Promise<void> {
 }
 
 async function build(program: ProgramPdfPayload): Promise<void> {
+  // Nothing changed since the cached PDF was built: skip the compile.
+  const hash = await fingerprint(program);
+  if (hash === (await cachedFingerprint()) && (await programPdfExists())) return;
+
   // Isolated working directory: Typst only ever reads from here.
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "program-typst-"));
   try {
@@ -52,6 +81,7 @@ async function build(program: ProgramPdfPayload): Promise<void> {
     const tmp = `${programPdfPath}.${process.pid}.${Date.now()}.tmp`;
     await fs.copyFile(path.join(workDir, "program.pdf"), tmp);
     await fs.rename(tmp, programPdfPath);
+    await fs.writeFile(programHashPath, hash, "utf8");
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

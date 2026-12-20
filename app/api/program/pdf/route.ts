@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { readClient } from "@/lib/sanity";
-import { spawn } from "node:child_process";
+import { ensureProgramPdf, readProgramPdf } from "@/lib/program-pdf";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 
 export const runtime = "nodejs";
@@ -36,8 +35,6 @@ type ProgramDoc = {
 
 const PROGRAM_DOC_ID = "program-liturgic";
 const programJsonPath = path.join(process.cwd(), "public", "data", "program.json");
-const templatesDir = path.join(process.cwd(), "templates");
-const typstBin = process.env.TYPST_BIN ?? "typst";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -90,62 +87,26 @@ async function readProgram(): Promise<ProgramPayload> {
   return JSON.parse(raw) as ProgramPayload;
 }
 
-function compileTypst(cwd: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // Compile the template into program.pdf, resolving file access from cwd.
-    const child = spawn(
-      typstBin,
-      ["compile", "--root", cwd, "--font-path", "fonts", "program.typ", "program.pdf"],
-      { cwd },
-    );
-
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`typst exited with code ${code}: ${stderr}`));
-    });
-  });
-}
-
 export async function GET() {
-  let workDir: string | null = null;
   try {
-    const program = await readProgram();
+    // The PDF is regenerated when the schedule is saved. Build it here only
+    // if it is missing (first run, wiped cache, schedule edited elsewhere).
+    await ensureProgramPdf(readProgram);
 
-    // Isolated working directory: copy the template, its assets and bundled
-    // fonts so Typst only ever reads from here, then drop in the fresh data.
-    workDir = await fs.mkdtemp(path.join(os.tmpdir(), "program-typst-"));
-    await fs.cp(templatesDir, workDir, { recursive: true });
-    await fs.writeFile(
-      path.join(workDir, "data.json"),
-      JSON.stringify(program),
-      "utf8",
-    );
-
-    await compileTypst(workDir);
-
-    const pdf = await fs.readFile(path.join(workDir, "program.pdf"));
+    const pdf = await readProgramPdf();
     return new NextResponse(new Uint8Array(pdf), {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
         "Content-Disposition": 'inline; filename="program-liturgic.pdf"',
-        "Cache-Control": "no-store",
+        "Cache-Control": "no-cache",
       },
     });
   } catch (error) {
-    console.error("[program-pdf] Failed to generate PDF", error);
+    console.error("[program-pdf] Failed to serve PDF", error);
     return NextResponse.json(
       { error: "Nu s-a putut genera programul PDF." },
       { status: 500 },
     );
-  } finally {
-    if (workDir) {
-      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
-    }
   }
 }

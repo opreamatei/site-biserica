@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { getWriteClient, readClient } from "@/lib/sanity";
+import { regenerateProgramPdf } from "@/lib/program-pdf";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -197,6 +198,12 @@ export async function PUT(req: Request) {
   try {
     const normalizedPayload = normalizeProgramPayload(payload);
     await writeProgram(normalizedPayload);
+    // Rebuild the cached PDF after the response is sent, so saving stays fast.
+    after(() =>
+      regenerateProgramPdf(normalizedPayload).catch((error) =>
+        console.error("[program] Failed to regenerate PDF", error),
+      ),
+    );
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("[program] Failed to save program", error);
